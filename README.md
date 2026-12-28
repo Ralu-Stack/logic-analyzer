@@ -1,56 +1,63 @@
 # FPGA Logic Analyzer
 
-A logic analyzer written in SystemVerilog for the DE10-Lite FPGA board (Intel MAX 10). It waits for a rising edge on an input signal, records 4096 samples, then sends them to a computer over UART so they can be plotted as a waveform.
+I built a logic analyzer in SystemVerilog for the DE10-Lite FPGA board. It watches 8 digital signals, waits for one of them to go from 0 to 1, records 4096 samples, and then sends them to my laptop over UART. A Python script then plots them so you can see what each signal did.
 
-**Status:** in progress, verified in simulation with Icarus Verilog. Hardware testing on the DE10-Lite is planned.
+Right now it works in simulation (Icarus Verilog). Next I'm running it on the actual board.
+
+![Captured waveform](screenshots/capture_plot.png)
+
+This is a capture from my full-system test. Each row is one input and the red line is where the trigger happened.
+
+## What it's for
+
+Digital signals change way too fast to see with a multimeter. A logic analyzer records a bunch of signals at once and lets you look at them afterwards, which is how you debug things like a sensor or a UART link that isn't working. The trigger makes sure the memory gets used on the moment you actually care about.
 
 ## How it works
 
-```
-signal -> trigger -> capture controller -> memory -> readout -> UART -> computer
-```
+The signals go through these parts in order: trigger, capture controller, memory, readout, UART, and then the Python script on the PC.
 
-| Module | What it does |
+| File | What it does |
 |---|---|
-| `rate_div.sv` | Parameterized clock divider. Sets the sample rate, and doubles as the UART bit timer |
-| `trigger.sv` | Detects a rising edge (0 to 1) on the input |
-| `capture_ram.sv` | 4096 x 8-bit memory that stores the samples |
-| `capture_ctrl.sv` | State machine (IDLE, ARMED, CAPTURING, DONE) that controls when samples are saved |
-| `uart_tx.sv` | Sends one byte as a start bit, 8 data bits (LSB first) and a stop bit at 115200 baud |
-| `read.sv` | State machine that steps through all 4096 samples and sends each one through the UART |
+| `rate_div.sv` | Clock divider. Sets how often a sample is taken (1 MHz from the 50 MHz clock). I also reuse it as the UART bit timer |
+| `trigger.sv` | Fires when input 0 goes from 0 to 1 |
+| `capture_ctrl.sv` | State machine that decides when to save samples (IDLE, ARMED, CAPTURING, DONE) |
+| `capture_ram.sv` | Memory for 4096 samples, 8 bits each |
+| `read.sv` | State machine that goes through all 4096 samples and sends each one to the UART |
+| `uart_tx.sv` | Sends one byte at 115200 baud (start bit, 8 data bits, stop bit) |
+| `logic_analyzer.sv` | Top level that connects everything |
+| `python/plot_capture.py` | Splits each byte into 8 signals and plots them |
 
-## Progress
+One capture is about 4 ms long and takes about 0.36 s to send.
 
-- [x] Sample-rate divider
-- [x] Rising-edge trigger
-- [x] 4096-sample memory
-- [x] Capture controller
-- [x] UART transmitter
-- [x] Readout state machine
-- [ ] Top-level module and full-system test
-- [ ] Python script to receive and plot captures
-- [ ] Run on the DE10-Lite
+## Testing
 
-## Verification
+Every module has its own testbench in `testbenches/`, and there's a test for the whole system.
 
-Each module has its own testbench in `testbenches/`. The UART and readout testbenches are self-checking: they act as the receiver, sample each bit in its middle, rebuild the bytes and compare them with what was sent. The readout test sends all 4096 samples with 0 errors.
+- The UART, readout and full-system tests check themselves. They act like the receiver, rebuild each byte and compare it to what it should be.
+- The full-system test feeds a counting pattern into the 8 inputs, reads all 4096 bytes off the UART line and checks that each one is exactly 1 more than the last. It passes with 0 errors.
+- My controller testbench caught a bug where the sample right at the trigger was getting dropped, because saving only started after the state changed. I fixed it by also saving on the trigger itself.
 
-The controller testbench caught a bug where the sample at the trigger moment was dropped, because writing only started after the state changed. The fix was to also write on the trigger itself.
+![UART waveform](screenshots/uart_tx_waveform.png)
 
-![UART transmitter waveform](screenshots/uart_tx_waveform.png)
+## A few design decisions
 
-## Running the tests
+- I kept each part in its own module with its own test so I could find bugs before connecting everything.
+- The UART uses the same divider as the sampler. It's held in reset while idle so every bit lasts exactly the right amount of time.
+- The readout waits one clock cycle after picking a memory address because the memory gives back the data on the next clock edge.
 
-Requires [Icarus Verilog](https://steveicarus.github.io/iverilog/). From the project folder:
+## Running it
+
+You need Icarus Verilog and Python 3 with matplotlib. From the project folder:
 
 ```bash
-iverilog -g2012 -o sim design/uart_tx.sv design/rate_div.sv testbenches/tb_uart_tx.sv && vvp sim
+iverilog -g2012 -o sim design/*.sv testbenches/tb_logic_analyzer.sv && vvp sim
+python3 python/plot_capture.py
 ```
 
-Swap in the files for the module you want to test. Waveforms are saved to `wave.vcd` and can be opened with GTKWave.
+The first line runs the full-system test and saves the capture to `capture.txt`. The second line plots it.
 
-## Folders
+## What's next
 
-- `design/`: the hardware modules
-- `testbenches/`: one testbench per module
-- `screenshots/`: test output and waveforms
+- Run it on the DE10-Lite with a USB-to-UART adapter
+- Have the Python script read straight from the board instead of a file
+- Let you pick which input triggers it, and trigger on falling edges too
